@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { decodeFunctionData } from "viem";
+import { CCTP_V1_BURN_CUTOFF, CCTP_V2_BURN_ABI, addressWord, verifiedV2Nonce } from "./cctp-v2.js";
 import { agent } from "./agent.js";
 
 // ── Addresses (valid 40-hex, all distinct) ────────────────────────────────────
@@ -361,6 +362,8 @@ function makeCtx(
     allowances?: Allowances;
     /** Mock: the destination transmitter reports the burn's nonce as used (the mint landed). */
     mintLanded?: boolean;
+    bridgeError?: boolean;
+    onNonceRead?: (key: unknown) => void;
     /** Mock: transaction receipts by hash, for the Across deposit/fill verification. */
     receipts?: Record<
       string,
@@ -385,15 +388,18 @@ function makeCtx(
       publicClient: {
         // 1:1 price: echo the input amount back as the output amount. Multi-hop quote
         // args are [path, amountIn], so the amount is args[1].
-        simulateContract: async ({ args }: { args: unknown[] }) => {
+        simulateContract: async ({ args, functionName }: { args: unknown[]; functionName: string }) => {
+          if (functionName === "depositForBurn" && opts.bridgeError) throw new Error("Burn token not supported");
           const pathHex = String(args[0]).toLowerCase();
           if (opts.unpriceable?.some((a) => pathHex.includes(a.slice(2).toLowerCase())))
             throw new Error("quote reverted");
           return { result: [args[1], 0n, 0, 0n] };
         },
         // usedNonces(bytes32) on the CCTP MessageTransmitter: 1 once the mint landed.
-        readContract: async ({ functionName }: { functionName: string }) =>
-          functionName === "usedNonces" ? (opts.mintLanded ? 1n : 0n) : 0n,
+        readContract: async ({ functionName, args }: { functionName: string; args: unknown[] }) => {
+          if (functionName === "usedNonces") opts.onNonceRead?.(args[0]);
+          return functionName === "usedNonces" ? (opts.mintLanded ? 1n : 0n) : 0n;
+        },
         getTransactionReceipt: async ({ hash }: { hash: string }) => {
           const r = opts.receipts?.[hash.toLowerCase()];
           if (!r) throw new Error(`no receipt for ${hash}`);
@@ -1793,4 +1799,110 @@ test("reconciliation consumes failures once and matches dispatch ids out of orde
     process.chdir(prev);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+// CCTP V2 migration regressions. Legacy burns remain redeemable after the cutoff.
+const V2_MSG = ADDR("9");
+const V2_XMIT = ADDR("a");
+const V2_PERMISSION = ADDR("b");
+function v2Config(): import("./agent.js").PortfolioConfig {
+  const cfg: import("./agent.js").PortfolioConfig = bridgeConfig();
+  cfg.bridge.cctpV2 = { messenger: { 8453: V2_MSG, 42161: V2_MSG },
+    transmitter: { 8453: V2_XMIT, 42161: V2_XMIT },
+    permission: { 8453: V2_PERMISSION, 42161: V2_PERMISSION } };
+  return cfg;
+}
+const NOW = CCTP_V1_BURN_CUTOFF + 60;
+const v2Nonce = `0x${"ab".repeat(32)}`;
+function v2Message() {
+  const n = (value: number | bigint, bytes: number) => value.toString(16).padStart(bytes * 2, "0");
+  const a = (value: string) => addressWord(value).slice(2);
+  return `0x${n(1,4)}${n(6,4)}${n(3,4)}${v2Nonce.slice(2)}${a(V2_MSG)}${a(V2_MSG)}${n(0,32)}${n(2000,4)}${n(2000,4)}` +
+    `${n(1,4)}${a(USDC_BASE)}${a(SAFE)}${n(100_000_000,32)}${a(SAFE)}${n(0,32)}${n(0,32)}${n(0,32)}`;
+}
+async function withV2Fees(fn: () => Promise<void>, fee: number | string = 0) {
+  const orig = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: true,
+    json: async () => [{ finalityThreshold: 2000, minimumFee: fee }] })) as unknown as typeof fetch;
+  try { await fn(); } finally { globalThis.fetch = orig; }
+}
+
+test("retired V1 stops new burns and approvals after December 1", async () => {
+  for (const allowance of [0n,MAX_UINT]) {
+    const ds = await run(bridgeConfig(), makeCtx({ timestamp: NOW,
+      balances: { [`8453:${USDC_BASE}`]: 100_000_000n },
+      allowances: { [`8453:${USDC_BASE}:${MSG_BASE}`]: allowance } }));
+    assert.equal(ds.length, 0);
+  }
+});
+test("V2 uses the new selector, self recipient, zero fees, Standard finality and explicit permission", async () => {
+  await withV2Fees(async () => {
+    const ds = await run(v2Config(), makeCtx({ timestamp: NOW, balances: { [`8453:${USDC_BASE}`]: 100_000_000n } }));
+    assert.equal(ds.length,1);
+    assert.equal((ds[0] as unknown as { permission: string }).permission, V2_PERMISSION);
+    const call=ds[0].calls[0];assert.equal(call.target,V2_MSG);
+    const d=decodeFunctionData({abi:CCTP_V2_BURN_ABI,data:call.data as `0x${string}`});
+    assert.deepEqual(d.args.map(x => typeof x === "string" ? x.toLowerCase() : x),[100_000_000n,3,addressWord(SAFE),USDC_BASE,addressWord("0x0"),0n,2000]);
+  });
+});
+test("V2 approval is capped and pinned to the bridge permission", async () => {
+  await withV2Fees(async () => {
+    const ds=await run(v2Config(),makeCtx({timestamp:NOW,balances:{[`8453:${USDC_BASE}`]:100_000_000n},
+      allowances:{[`8453:${USDC_BASE}:${V2_MSG}`]:0n}}));
+    assert.equal(ds.length,1);assert.equal((ds[0] as unknown as { permission: string }).permission,V2_PERMISSION);
+    const d=decodeFunctionData({abi:APPROVE,data:ds[0].calls[0].data as `0x${string}`});
+    assert.deepEqual(d.args,[V2_MSG,1_000_000_000n]);
+  });
+});
+test("V2 skips paid routes, incomplete authorization and a rejected venue call without dispatching", async () => {
+  const context=()=>makeCtx({timestamp:NOW,balances:{[`8453:${USDC_BASE}`]:100_000_000n}});
+  await withV2Fees(async()=>assert.equal((await run(v2Config(),context())).length,0),1);
+  await withV2Fees(async()=>{
+    const cfg=v2Config();delete cfg.bridge.cctpV2!.permission[42161];
+    assert.equal((await run(cfg,context())).length,0);
+    assert.equal((await run(v2Config(),makeCtx({timestamp:NOW,balances:{[`8453:${USDC_BASE}`]:100_000_000n},bridgeError:true}))).length,0);
+  });
+});
+test("V2 attestation matches the full burn and uses the raw nonce; completed mints never re-emit", async () => {
+  const expected={sourceDomain:6,destinationDomain:3,sourceMessenger:V2_MSG,destinationMessenger:V2_MSG,
+    safe:SAFE,burnToken:USDC_BASE,amount:100_000_000n};
+  assert.equal(verifiedV2Nonce(v2Message(),expected),v2Nonce);
+  for(const key of ['sourceDomain','destinationDomain','sourceMessenger','destinationMessenger','safe','burnToken','amount'] as const){
+    const wrong={...expected,[key]:typeof expected[key]==='number'?99:typeof expected[key]==='bigint'?1n:ADDR('f')};
+    assert.equal(verifiedV2Nonce(v2Message(),wrong),null,key);
+  }
+  assert.equal(verifiedV2Nonce('0xgarbage',expected),null);
+  assert.equal(verifiedV2Nonce(v2Message()+'ab',expected),null);
+  for(const offset of [0,108,140,144,148,280,312,344]){
+    const hex=v2Message().slice(2);const corrupted='0x'+hex.slice(0,offset*2)+'ff'.repeat(4)+hex.slice(offset*2+8);
+    // Higher executed finality is valid; independently corrupt the requested finality above.
+    if(offset!==144)assert.equal(verifiedV2Nonce(corrupted,expected),null,`offset ${offset}`);
+  }
+  const tx=`0x${'cd'.repeat(32)}`;
+  const ledger=JSON.stringify({kind:'bridged',via:'cctp',source:8453,dest:42161,
+    messenger:V2_MSG,amount:'100000000',ts:NOW-60,txHash:tx})+'\n';
+  const orig=globalThis.fetch; const urls:string[]=[];
+  globalThis.fetch=(async(url:unknown)=>{urls.push(String(url));return {ok:true,json:async()=>({messages:[
+    {message:'0xdeadbeef',attestation:'0xabcd'}, {message:v2Message(),attestation:'0xabcd'}]})};}) as typeof fetch;
+  try {
+    let readNonce:unknown;
+    const ds=await run(v2Config(),makeCtx({timestamp:NOW,onNonceRead:key=>{readNonce=key;}}),ledger);
+    assert.equal(readNonce,v2Nonce); assert.equal(ds.length,1); assert.equal((ds[0] as unknown as { permission: string }).permission,V2_PERMISSION);
+    assert.equal(ds[0].calls[0].target,V2_XMIT);
+    assert.ok(urls[0].endsWith(`/v2/messages/6?transactionHash=${tx}`));
+    assert.equal((await run(v2Config(),makeCtx({timestamp:NOW,mintLanded:true}),ledger)).length,0);
+  } finally {globalThis.fetch=orig;}
+});
+test("V1 outstanding burns still use the original transmitter after V2 migration", async () => {
+  const tx=`0x${'cd'.repeat(32)}`;
+  const ledger=JSON.stringify({kind:'bridged',source:8453,dest:42161,messenger:MSG_BASE,
+    amount:'100000000',ts:NOW-600,txHash:tx})+'\n';
+  const orig=globalThis.fetch;let url='';
+  globalThis.fetch=(async(u:unknown)=>{url=String(u);return {ok:true,json:async()=>({messages:[
+    {message:'0xdeadbeef',attestation:'0xabcd'}]})};}) as typeof fetch;
+  try {const ds=await run(v2Config(),makeCtx({timestamp:NOW}),ledger);
+    assert.equal(ds.length,1);assert.equal(ds[0].calls[0].target,XMIT_ARB);
+    assert.ok(url.endsWith(`/v1/messages/6/${tx}`));
+  } finally {globalThis.fetch=orig;}
 });
