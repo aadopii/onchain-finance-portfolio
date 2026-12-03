@@ -25,6 +25,15 @@ Accept the npm installation prompt and review the blueprint import when prompted
 
 The coding agent helps you install Foundry, configure an RPC endpoint for each required chain, connect your owner wallet, confirm the strategy, and sign its permissions. It explains gas and registration costs before you fund or sign. Creating the project does not start trading.
 
+### Bridge repair: CCTP V2
+
+This version uses CCTP V2 Standard for Base–Ethereum funding and refuses new V1
+burns after December 1, 2026. Fresh installations must deploy, check and register
+their own V2 bridge permissions before funding can move between those chains.
+Existing installations must complete the [permission migration](docs/CCTP_V2_MIGRATION.md);
+updating the code alone does not authorize the replacement contracts. Until then,
+new CCTP transfers pause; historical V1 redemptions remain supported.
+
 ### Launch a coding agent from a standalone terminal
 
 If you want Sailor to launch the coding-agent CLI for you, omit `--no-agent`. The selected CLI must already be installed and on your PATH. For example:

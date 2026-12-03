@@ -30,7 +30,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Address, Agent, AgentContext, Dispatch } from "@sail.money/sailor/sdk";
-import { encodeFunctionData, encodePacked, keccak256 } from "viem";
+import { encodeFunctionData, encodePacked, keccak256, toEventSelector } from "viem";
+import { CCTP_V1_BURN_CUTOFF, CCTP_V2_BURN_ABI, cctpV2Burn, standardCctpIsFree, verifiedV2Nonce } from "./cctp-v2.js";
 import {
   buildReportContext,
   buildSnapshot,
@@ -100,6 +101,13 @@ export type PortfolioConfig = {
    *  a basket token resolves to an Aerodrome pool. */
   aerodrome?: { router: Record<string, Address>; quoter: Record<string, Address> };
   bridge: {
+    /** Activated only after V2 permissions are registered on BOTH ends. Legacy maps remain
+     * available for completing old burns. V2 uses zero-fee Standard transfers only. */
+    cctpV2?: {
+      messenger: Record<string, Address>;
+      transmitter: Record<string, Address>;
+      permission: Record<string, Address>;
+    };
     messenger: Record<string, Address>; // source chain -> CCTP TokenMessenger
     transmitter: Record<string, Address>; // chain -> CCTP MessageTransmitter (completes the mint half)
     /** chain -> the registered CctpBridgePermission. The runtime passes it as the dispatch's
@@ -357,7 +365,7 @@ const DEPOSIT_V3_ABI = [
  * uint256 indexed depositId, uint32,uint32,uint32, bytes32 indexed depositor, bytes32, bytes32, bytes)`
  * — the event every current SpokePool emits on deposit; `depositId` is topic[2].
  */
-const FUNDS_DEPOSITED_TOPIC = "0x32ed1a409ef04c7b0227189c3a103dc5ac10e775a15b785dcc510201f7c25ad3";
+const FUNDS_DEPOSITED_TOPIC = toEventSelector("FundsDeposited(bytes32,bytes32,uint256,uint256,uint256,uint256,uint32,uint32,uint32,bytes32,bytes32,bytes32,bytes)");
 
 /**
  * Across route lookups. A route is live only once its `AcrossBridgePermission` is registered and
@@ -1115,34 +1123,68 @@ async function bridgeUsdc(
   const ch = ctx.chain(sourceChain);
   const settlement = settlementOf(cfg, sourceChain); // USDC on every bridged chain
   const usdc = settlement.address;
-  const messenger = cfg.bridge.messenger[String(sourceChain)];
-  const amountNative = fromBase(amount, settlement); // base → the chain's native units
+  const v2 = cfg.bridge.cctpV2;
+  if (!v2 && ctx.timestamp >= CCTP_V1_BURN_CUTOFF) {
+    ctx.log(`CCTP V1 retired: bridge ${sourceChain}→${destChain} paused until V2 is authorized`);
+    return null;
+  }
+  const messenger = (v2 ?? cfg.bridge).messenger[String(sourceChain)];
+  if (v2 && (!messenger || !v2.messenger[String(destChain)] ||
+      !v2.transmitter[String(destChain)] || !v2.permission[String(sourceChain)] ||
+      !v2.permission[String(destChain)])) {
+    ctx.log(`CCTP V2 route ${sourceChain}→${destChain} is not fully authorized — skipping`);
+    return null;
+  }
+  const domain = cfg.bridge.domains[String(destChain)];
+  const amountNative = fromBase(amount, settlement);
+  if (v2) {
+    try {
+      if (!await standardCctpIsFree(cfg.bridge.domains[String(sourceChain)], domain)) {
+        ctx.log(`CCTP Standard fee unavailable or nonzero for ${sourceChain}→${destChain} — skipping`);
+        return null;
+      }
+    } catch {
+      ctx.log(`CCTP fee service unavailable for ${sourceChain}→${destChain} — skipping`);
+      return null;
+    }
+  }
   const allowance = await ch.read.allowance(usdc, ctx.safe, messenger);
   if (allowance < amountNative) {
     const data = encodeFunctionData({
       abi: ERC20_APPROVE_ABI,
       functionName: "approve",
-      args: [messenger, MAX_UINT256],
+      // V2 allowance is bounded by the transfer cap, never infinite.
+      args: [messenger, v2 ? fromBase(BigInt(Math.round(cfg.bridge.maxPerTxUsd * 1e6)), settlement) : MAX_UINT256],
     });
     return {
       kind: "approve",
-      dispatch: ch.dispatch({ calls: [{ target: usdc, value: 0n, data }] }),
+      dispatch: ch.dispatch({ calls: [{ target: usdc, value: 0n, data }],
+        permission: v2?.permission[String(sourceChain)] }),
     };
   }
-  const domain = cfg.bridge.domains[String(destChain)];
-  // Self-recipient: the SMA's own address, left-padded to bytes32. CREATE2 makes it
-  // the same address on every chain, so this lands at the account's own address there.
   const mintRecipient = `0x${"0".repeat(24)}${ctx.safe.slice(2)}` as `0x${string}`;
-  const data = encodeFunctionData({
+  const data = v2 ? cctpV2Burn(amountNative, domain, ctx.safe, usdc) : encodeFunctionData({
     abi: DEPOSIT_FOR_BURN_ABI,
     functionName: "depositForBurn",
     args: [amountNative, domain, mintRecipient, usdc],
   });
+  // Check the venue call from the Safe before dispatch. Unsupported tokens and other
+  // deterministic venue failures must not cost gas on every scheduled tick.
+  try {
+    if (v2) await ch.publicClient.simulateContract({ address: messenger, abi: CCTP_V2_BURN_ABI,
+      functionName: "depositForBurn", account: ctx.safe,
+      args: [amountNative, domain, mintRecipient, usdc, `0x${"0".repeat(64)}`, 0n, 2000] });
+    else await ch.publicClient.simulateContract({ address: messenger, abi: DEPOSIT_FOR_BURN_ABI,
+      functionName: "depositForBurn", account: ctx.safe,
+      args: [amountNative, domain, mintRecipient, usdc] });
+  } catch (error) {
+    ctx.log(`CCTP bridge ${sourceChain}→${destChain} unavailable — skipping: ${(error as Error).message}`);
+    return null;
+  }
   return {
-    kind: "bridge",
-    via: "cctp",
-    target: messenger,
-    dispatch: ch.dispatch({ calls: [{ target: messenger, value: 0n, data }] }),
+    kind: "bridge", via: "cctp", target: messenger,
+    dispatch: ch.dispatch({ calls: [{ target: messenger, value: 0n, data }],
+      permission: v2?.permission[String(sourceChain)] }),
   };
 }
 
@@ -1393,6 +1435,7 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
     dest: number;
     messenger: string;
     ts: number;
+    amount: bigint;
     txHash?: string;
   }[] = [];
   for (const line of ledger) {
@@ -1404,6 +1447,7 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
         source?: number;
         messenger?: string;
         ts?: number;
+        amount?: string;
       };
       if (e.kind === "minted" && e.txHash) mintedTx.add(String(e.txHash).toLowerCase());
       else if (e.kind === "bridged") {
@@ -1412,6 +1456,7 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
           dest: e.dest ?? 0,
           messenger: String(e.messenger ?? "").toLowerCase(),
           ts: e.ts ?? 0,
+          amount: BigInt(e.amount ?? "0"),
           txHash: e.txHash ? String(e.txHash).toLowerCase() : undefined,
         });
       }
@@ -1429,8 +1474,18 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
     if (!b.messenger) continue;
     const sourceDomain = cfg.bridge.domains[String(b.source)];
     if (sourceDomain === undefined) continue;
-    const transmitter = cfg.bridge.transmitter[String(b.dest)];
-    if (!transmitter) continue;
+    const v2 = cfg.bridge.cctpV2;
+    const isV2 = !!v2 && b.messenger === v2.messenger[String(b.source)]?.toLowerCase();
+    const route = isV2 ? v2! : cfg.bridge;
+    if (b.messenger !== route.messenger[String(b.source)]?.toLowerCase()) continue;
+    const transmitter = route.transmitter[String(b.dest)];
+    if (!transmitter || (isV2 && (!v2!.permission[String(b.dest)] ||
+        !v2!.messenger[String(b.dest)] || cfg.bridge.domains[String(b.dest)] === undefined))) continue;
+    const expectedV2 = {
+      sourceDomain, destinationDomain: cfg.bridge.domains[String(b.dest)],
+      sourceMessenger: b.messenger, destinationMessenger: route.messenger[String(b.dest)],
+      safe: ctx.safe, burnToken: settlementOf(cfg, b.source).address, amount: b.amount,
+    };
 
     // A confirmed burn carries its own txHash (written by reconcileTrades). Legacy entries
     // without one fall back to the runner's dispatch_executed for the same messenger + chain.
@@ -1460,7 +1515,9 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
     let message: string;
     let attestation: string;
     try {
-      const res = await fetch(`${IRIS_BASE}/v1/messages/${sourceDomain}/${txHash}`);
+      const url = isV2 ? `${IRIS_BASE}/v2/messages/${sourceDomain}?transactionHash=${txHash}`
+        : `${IRIS_BASE}/v1/messages/${sourceDomain}/${txHash}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) {
         ctx.log(`iris ${res.status} for ${txHash.slice(0, 10)}… — will retry`);
         continue;
@@ -1468,7 +1525,9 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
       const json = (await res.json()) as {
         messages?: { message?: string; attestation?: string }[];
       };
-      const m = json.messages?.[0];
+      const m = isV2 ? json.messages?.find(m =>
+        typeof m.message === "string" && verifiedV2Nonce(m.message, expectedV2) !== null)
+        : json.messages?.[0];
       // Iris answers with the literal string "PENDING" (not empty) until the attestation is
       // signed. Only a hex signature is usable — anything else means wait for the next tick.
       const isHex = (v: unknown): v is string =>
@@ -1491,7 +1550,19 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
     // The mint has landed iff the destination transmitter has consumed this burn's nonce.
     // (A destination balance is NOT evidence: dust or an unrelated deposit would be mistaken
     // for the mint and strand the bridged USDC.) When landed, record it and stop re-emitting.
-    const landed = await mintLanded(ctx, b.dest, transmitter as Address, message);
+    let landed: boolean | null;
+    if (isV2) {
+      const nonce = verifiedV2Nonce(message, expectedV2);
+      if (!nonce) continue;
+      try {
+        const used = await ctx.chain(b.dest).publicClient.readContract({ address: transmitter,
+          abi: USED_NONCES_ABI, functionName: "usedNonces", args: [nonce] });
+        landed = used > 0n;
+      } catch {
+        ctx.log(`CCTP V2 mint status unknown for ${txHash} — will retry`);
+        continue;
+      }
+    } else landed = await mintLanded(ctx, b.dest, transmitter as Address, message);
     if (landed === true) {
       appendLedger({ ts: ctx.timestamp, kind: "minted", dest: b.dest, txHash });
       continue;
@@ -1505,7 +1576,7 @@ async function completePendingMints(ctx: AgentContext, cfg: PortfolioConfig): Pr
     // Pin the authorizing permission explicitly. The runner's auto-resolution is unreliable
     // for the cross-chain mint completion, so we name the registered CctpBridgePermission
     // on the destination chain directly.
-    const mintPermission = cfg.bridge.permission?.[String(b.dest)];
+    const mintPermission = route.permission?.[String(b.dest)];
     out.push(
       ctx.chain(b.dest).dispatch({
         calls: [{ target: transmitter as Address, value: 0n, data }],
@@ -1838,7 +1909,7 @@ export const agent: Agent = {
             dest,
             amount: amount.toString(),
             symbols: need.symbols,
-            messenger: res.via === "cctp" ? cfg.bridge.messenger[String(source)] : undefined,
+            messenger: res.via === "cctp" ? res.target : undefined,
             target: res.target.toLowerCase(),
             outputAmount: res.outputAmount?.toString(),
           });
