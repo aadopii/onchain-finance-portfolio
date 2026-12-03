@@ -30,6 +30,19 @@ Gas for deployments, registration, approvals, burns and mints is additional to t
 zero bridge fee. Never label this migration active before registration and an
 end-to-end transfer are confirmed.
 
+## Fresh installations
+
+Complete account setup first, then derive `.sail/portfolio.json` from `basket.json`
+and the user's confirmed strategy. Retain the supplied `bridge.cctpV2` maps and
+leave `bridge.cctpV2.permission` empty until the account's own permissions are
+registered. Never copy a previous operator's addresses or state.
+
+Follow the activation sequence below for both chains. The constructor includes
+`localDomain` before `allowedDomains`; the preparation script supplies the exact
+argument order. Its bounded USDC approval is part of the V2 bridge permission, so
+no extra messenger approval permission is needed. Older bundled V1 registry and
+approval examples do not apply to this route.
+
 ## Activation sequence
 
 1. Run `npm run typecheck`, `npm test` and `forge test --root contracts`.
@@ -81,8 +94,11 @@ end-to-end transfer are confirmed.
 The December 3 repair was prepared in `fix/sky-cctp-v2`. The live runtime guard was
 applied separately on `fix/sky-cctp-v2-live` while retaining pre-existing local
 edits. Live wallet addresses, deployment args, probes and cost estimates stay in
-ignored `.sail/runtime/cctp-v2/`. The V2 route is deliberately inactive until owner
-authorization and registration complete. The daily scheduler is unchanged.
+ignored `.sail/runtime/cctp-v2/`. Both live V2 permissions were subsequently deployed,
+passed all 39 boundary probes per chain, and registered with owner signatures. The
+route was activated and the portfolio settled after three ticks with every holding
+in its configured band. That run needed no V2 transfer, so a complete live V2
+burn-to-mint transfer remains unverified. The daily scheduler is unchanged.
 
 ## Authoritative references
 

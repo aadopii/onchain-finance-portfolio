@@ -30,7 +30,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Address, Agent, AgentContext, Dispatch } from "@sail.money/sailor/sdk";
-import { encodeFunctionData, encodePacked, keccak256 } from "viem";
+import { encodeFunctionData, encodePacked, keccak256, toEventSelector } from "viem";
 import { CCTP_V1_BURN_CUTOFF, CCTP_V2_BURN_ABI, cctpV2Burn, standardCctpIsFree, verifiedV2Nonce } from "./cctp-v2.js";
 import {
   buildReportContext,
@@ -365,7 +365,7 @@ const DEPOSIT_V3_ABI = [
  * uint256 indexed depositId, uint32,uint32,uint32, bytes32 indexed depositor, bytes32, bytes32, bytes)`
  * — the event every current SpokePool emits on deposit; `depositId` is topic[2].
  */
-const FUNDS_DEPOSITED_TOPIC = "0x32ed1a409ef04c7b0227189c3a103dc5ac10e775a15b785dcc510201f7c25ad3";
+const FUNDS_DEPOSITED_TOPIC = toEventSelector("FundsDeposited(bytes32,bytes32,uint256,uint256,uint256,uint256,uint32,uint32,uint32,bytes32,bytes32,bytes32,bytes)");
 
 /**
  * Across route lookups. A route is live only once its `AcrossBridgePermission` is registered and

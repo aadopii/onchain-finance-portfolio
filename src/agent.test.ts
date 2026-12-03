@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { decodeFunctionData } from "viem";
+import { decodeFunctionData, toEventSelector } from "viem";
 import { CCTP_V1_BURN_CUTOFF, CCTP_V2_BURN_ABI, addressWord, verifiedV2Nonce } from "./cctp-v2.js";
 import { agent } from "./agent.js";
 
@@ -1247,7 +1247,7 @@ const SPOKE_RH: `0x${string}` = "0xD29C85F15DF544bA632C9E25829fd29d767d7978";
 const USDG_ROBINHOOD: `0x${string}` = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168";
 const CRCL_RH: `0x${string}` = "0xdF0992E440dD0be65BD8439b609d6D4366bf1CB5";
 const ACROSS_PERM: `0x${string}` = "0xAcc0000000000000000000000000000000000055";
-const FUNDS_DEPOSITED = "0x32ed1a409ef04c7b0227189c3a103dc5ac10e775a15b785dcc510201f7c25ad3";
+const FUNDS_DEPOSITED = toEventSelector("FundsDeposited(bytes32,bytes32,uint256,uint256,uint256,uint256,uint32,uint32,uint32,bytes32,bytes32,bytes32,bytes)");
 
 const DEPOSIT_V3 = [
   {
