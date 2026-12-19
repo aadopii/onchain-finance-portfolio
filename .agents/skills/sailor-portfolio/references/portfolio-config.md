@@ -120,18 +120,12 @@ stock tokens need no special case: they settle in USDC, so they buy like any oth
   what make that normalization correct.
 - `router` / `quoter` — per-chain resolved addresses (Uniswap V3 SwapRouter02, QuoterV2), keyed by
   chain id as a string.
-- `bridge.messenger` — the CCTP TokenMessenger on each source chain (the burn half). **Present only
-  on USDC chains.**
-- `bridge.transmitter` — the CCTP MessageTransmitter on each USDC chain (the mint half). The runtime
-  calls `receiveMessage` here to complete a burn, using the message + attestation it fetches from
-  Circle's Iris API.
-- `bridge.domains` — the CCTP **domain** id for each USDC chain (not the chain id). The presence of
-  a domain is the runtime's "this chain can be bridged" signal; Robinhood and BNB have no entry, so
-  they are never bridged. Verified against Circle's docs at build time; both messenger and
-  transmitter come from the `sailor-bridge` skill's `references/cctp-addresses.json` registry (Across routes: `references/across-routes.json`).
-- `bridge.maxPerTxUsd` — the per-transaction bridge cap, matched to the `CctpBridgePermission`
-  constructor's `MAX_AMOUNT` (in whole USDC). The runtime also uses it as a conservative per-tick
-  buy cap.
+- For Base–Ethereum, copy `bridge.cctpV2` from `basket.json`. Set its `permission` map only
+  after registration on both chains. Follow `docs/CCTP_V2_MIGRATION.md` before activation.
+  Preserve `bridge.messenger`, `bridge.transmitter` and any old `bridge.permission` for historical
+  V1 redemptions. Keep `bridge.domains` (Ethereum 0, Base 6) for both generations.
+- `bridge.maxPerTxUsd` is in whole USDC. The `CctpV2BridgePermission` constructor takes its
+  equivalent in six-decimal base units. This bounds each approval and each burn.
 - `bridge.across` — optional. Across V3 routes for chains CCTP does not reach (Robinhood Chain, in
   USDG). `routes[]` entries: `{ source, dest, spokePool, destinationSpokePool, inputToken,
   outputToken, permission, maxFeeBps, fillDeadlineSec }` — one per direction. The runtime picks CCTP

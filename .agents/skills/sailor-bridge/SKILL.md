@@ -10,7 +10,7 @@ station: mandate
 
 Two bespoke `IPermission` contracts and the rule for choosing between them:
 
-- **`CctpBridgePermission`** — Circle's CCTP, burn on the source `TokenMessenger`, mint on the
+- **`CctpV2BridgePermission`** — Circle's CCTP, burn on the source `TokenMessenger`, mint on the
   destination `MessageTransmitter`, USDC only, `mintRecipient` forced to the account.
 - **`AcrossBridgePermission`** — Across V3, one `depositV3` on the source SpokePool, filled by a
   relayer on the destination, depositor and recipient forced to the account, output floored.
@@ -21,7 +21,7 @@ the same rule written below, so onboarding and execution never disagree.
 
 Why bespoke and not a shared template: no shared template can constrain `mintRecipient` (CCTP) or
 `recipient`/`depositor`/`outputAmount` (Across). Those fields are the entire safety question, so
-they are checked by purpose-built contracts. Start from `contracts/mandates/CctpBridgePermission.sol`
+they are checked by purpose-built contracts. Start from `contracts/mandates/CctpV2BridgePermission.sol`
 and `contracts/mandates/AcrossBridgePermission.sol`.
 
 ## The decision rule — CCTP first, Across only where CCTP cannot deliver
@@ -40,7 +40,7 @@ Rules that follow from the table:
 2. **One Across permission per direction.** Robinhood needs the inbound route (USDC on Base →
    USDG) and the outbound one (USDG → USDC on Base) so trims can come home.
 3. **A route is live only once its permission is registered** and named in
-   `.sail/portfolio.json` (`bridge.permission[chain]` for CCTP mints, `bridge.across.routes[].permission`
+   `.sail/portfolio.json` (`bridge.cctpV2.permission[chain]` for CCTP mints, `bridge.across.routes[].permission`
    for Across). Until then the runtime treats the destination as funded direct rather than
    retrying denied dispatches.
 4. **Every arrival is confirmed on-chain, never inferred from a balance**: CCTP by the destination
@@ -50,9 +50,9 @@ Rules that follow from the table:
 
 **Read the registries — never research bridge addresses on-chain or from memory:**
 
-- `references/cctp-addresses.json` — settlement currency, TokenMessenger, MessageTransmitter and
-  domain id for every chain CCTP covers, plus the selectors and the Iris attestation API. Chains with
-  no CCTP path are listed under `unbridged` with the reason.
+- For Base and Ethereum, use `basket.json` → `bridge.cctpV2` and `bridge.domains`.
+  Follow `docs/CCTP_V2_MIGRATION.md` and generate arguments and probes with
+  `node scripts/prepare-cctp-v2.mjs`. Reserve the V1 addresses for legacy redemptions.
 - `references/across-routes.json` — SpokePool per chain, settlement token and decimals, the
   SpokePool's quote and deadline buffers, the `depositV3` selector, the `FundsDeposited` event
   topic, the API endpoints, the admin structure, and the recommended bounds.
@@ -64,15 +64,15 @@ Rules that follow from the table:
    the fact that the SpokePools are upgradeable by Across governance (a 3-of-N Safe on Ethereum).
 2. **Read the addresses** from the registries.
 3. **Author the permission(s)**:
-   - CCTP: `CctpBridgePermission(messenger, transmitter, usdc, allowedDomains, maxAmount)` — one
+   - CCTP: `CctpV2BridgePermission(messenger, transmitter, usdc, localDomain, allowedDomains, maxAmount)` — one
      per chain; it authorizes both halves of a transfer on that chain. `allowedDomains` is the set
      of destination domains the user may bridge to; `maxAmount` the per-tx cap in USDC base units.
    - Across: `AcrossBridgePermission(spokePool, inputToken, outputToken, destinationChainId,
      maxInputAmount, maxFeeBps, maxQuoteAge, maxFillDeadline, inputDecimals, outputDecimals)` — one
      per route direction. Recommended: cap = `bridge.maxPerTxUsd`, `maxFeeBps` 30, `maxQuoteAge`
      3600, `maxFillDeadline` 21600 (the SpokePool's own buffer).
-   - The source chain's `BoundedErc20Approve` must list the messenger (CCTP) or the SpokePool
-     (Across) as a spender for the settlement currency.
+   - The V2 permission itself caps USDC approvals to the messenger. Do not separately
+     allowlist it in `BoundedErc20Approve`. For Across, allowlist the source SpokePool.
 4. **Compile** (`forge build`; both contracts ship with Foundry tests), then **deploy, simulate,
    register** as three separate steps per contract: `sailor mandate deploy --contract <Name>
    --args-file <args>`, `sailor mandate simulate --calls <probes>`, `sailor mandate register`.
@@ -88,8 +88,8 @@ Rules that follow from the table:
 
 ## How arrivals complete (automatic, no onboarding step)
 
-- **CCTP**: the burn half (`approve` + `depositForBurn`) destroys USDC on the source chain; CCTP v1
-  does not auto-relay. `completePendingMints` reads the confirmed burn's tx hash from the ledger,
+- **CCTP**: the burn half (`approve` + `depositForBurn`) destroys USDC on the source chain; the runtime
+  completes V2 Standard mints using the attested message and its raw nonce. `completePendingMints` reads the confirmed burn's tx hash from the ledger,
   fetches the signed message + attestation from Circle's Iris API (free, keyless; the literal
   `PENDING` answer means wait), checks the destination transmitter's `usedNonces` for the burn's
   nonce, and emits `receiveMessage` on the destination until it is used. Replay is impossible: the
@@ -108,7 +108,7 @@ Rules that follow from the table:
   biggest source of onboarding friction.
 - CCTP domain ids are not chain ids. Ethereum is domain 0, not chain 1.
 - `mintRecipient` is bytes32, not address. Compare against `bytes32(uint256(uint160(ctx.account)))`.
-- `depositForBurnWithCaller` is intentionally NOT allowed; keep the CCTP surface to two selectors.
+- `depositForBurnWithCaller` is intentionally NOT allowed; use only approve, depositForBurn and receiveMessage as bounded above.
 - Across `depositV3` is payable; the permission requires zero native value. `exclusiveRelayer`
   must be the zero address and `exclusivityDeadline` zero — the route is open to every relayer.
 - USDG on Robinhood Chain has 6 decimals, not 18. Read decimals from the registry, never assume.

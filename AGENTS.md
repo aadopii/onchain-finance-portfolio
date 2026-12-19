@@ -12,6 +12,20 @@ asset's liquidity and funding path, guide the user to deploy the SMA on any chai
 configure the swap and bridge permissions, write `.sail/portfolio.json`, and hand off to the runtime.
 The general five-station flow and the safety invariants live in **`sailor-navigator`**.
 
+## CCTP V2 setup (required for this portfolio)
+
+Circle retired V1 burns on December 1, 2026. For Base–Ethereum funding, follow
+`docs/CCTP_V2_MIGRATION.md` before older CCTP examples in the bundled skills.
+Deploy `CctpV2BridgePermission` on each chain, verify all generated boundary probes,
+and register it with the new account owner's approval. Populate
+`bridge.cctpV2.permission` only with that account's confirmed registrations.
+The V2 messenger/transmitter maps are supplied in `basket.json`; an empty permission
+map intentionally prevents bridging until setup is complete. Keep the legacy maps
+for historical redemptions; never deploy V1 permissions for new funding.
+V2's bounded messenger approval is covered by the bridge permission itself. Explain
+and obtain approval for that authority separately from the swap approval model.
+Never copy another operator's account, private keys, live permissions or activity.
+
 ## Invariants
 
 - The SMA comes first, always. Create the SMA and choose its chains before any basket question. The

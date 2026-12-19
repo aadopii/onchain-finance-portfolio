@@ -97,6 +97,17 @@
           "fillDeadlineSec": 7200
         }
       ]
+    },
+    "cctpV2": {
+      "messenger": {
+        "8453": "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d",
+        "1": "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d"
+      },
+      "transmitter": {
+        "8453": "0x81D40F21F12A8F0E3252Bccb954D722d4c464B64",
+        "1": "0x81D40F21F12A8F0E3252Bccb954D722d4c464B64"
+      },
+      "permission": {}
     }
   },
   "basket": [
