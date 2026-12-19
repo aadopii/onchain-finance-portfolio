@@ -28,7 +28,7 @@ When the project root carries a `basket.json`, the basket is **given, not elicit
 blueprint ships its assets, weights, chains and routes there. Skip the asset and weight questions in
 Act 2: read `basket.json`, present the basket and its weights once for confirmation, still run the
 SMA-first and chain checks, and derive `.sail/portfolio.json` from it — `basket.json` plus the
-deployment-specific `bridge.permission` map (the registered `CctpBridgePermission` address per chain)
+deployment-specific `bridge.cctpV2.permission` map (the registered `CctpV2BridgePermission` address per chain)
 once Station 3 has registered it. The user may edit the weights before confirming.
 
 ## What this owns
@@ -171,7 +171,7 @@ gate, get explicit confirmation, then write three things in this order: `basket.
 root (the confirmed basket in machine form — assets, weights, chains, routes, band, cadence; the one
 file that encodes the user's thesis, and the file every portfolio agent ships with),
 `.sail/strategies/<name>.md` with the portfolio envelope, and `.sail/portfolio.json` derived from
-`basket.json` plus the deployment-specific `bridge.permission` map (see
+`basket.json` plus the deployment-specific `bridge.cctpV2.permission` map (see
 `references/portfolio-config.md`). Fill the "Your portfolio" table in `README.md` from the same
 basket, one line of the user's own reasoning per asset — never a recommendation of yours. Disclose before approval, each
 only when it applies: the bespoke bridge permission, approve coverage, that trading is triggered by
@@ -213,7 +213,7 @@ Every dimension concrete before confirming:
 | Approve coverage (the router allowance) | `sailor-mandates` bespoke `BoundedErc20Approve` (agent-managed — the agent self-approves, no owner standing approval) |
 | Live quote + slippage floor | `sailor-swap-quote` |
 | Liquidity + chain routing | `sailor-token-resolve` |
-| Move USDC to another named chain | `sailor-bridge` — CCTP (bespoke `CctpBridgePermission`) between native-USDC chains; Across (bespoke `AcrossBridgePermission`) only where CCTP does not reach |
+| Move USDC to another named chain | `sailor-bridge` — CCTP (bespoke `CctpV2BridgePermission`) between native-USDC chains; Across (bespoke `AcrossBridgePermission`) only where CCTP does not reach |
 | Stock token buy on Base (USDC) | same `ExactInputSwapPermission` against USDC on Aerodrome/Uniswap — same leg as every other Base asset |
 | Stock token buy on Robinhood (USDG) | same `ExactInputSwapPermission` against USDG on Uniswap v3; USDC reaches Robinhood by `sailor-bridge`'s **Across** route (bespoke `AcrossBridgePermission`, one per direction), or USDG is funded direct |
 

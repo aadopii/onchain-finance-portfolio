@@ -229,8 +229,8 @@ enforced on-chain, not by the agent being well-behaved.
 | Permission | What it allows | What it refuses |
 |---|---|---|
 | `ExactInputSwapPermission` | Uniswap V3 and Aerodrome swaps, USDC in and basket tokens out, or the reverse, with the Safe as recipient, up to 1,000 USDC per buy | Any other router, token, recipient or selector; zero min-out; native value |
-| `BoundedErc20Approve` | `approve()` on USDC and basket tokens to the routers and the CCTP messenger | Any other spender, token or function |
-| `CctpBridgePermission` | `depositForBurn` of USDC, up to 1,000 USDC, to Base or Ethereum, mint recipient pinned to the Safe's own address; `receiveMessage` to complete a mint | Any other token, destination or recipient |
+| `BoundedErc20Approve` | `approve()` on USDC and basket tokens to the routers and the Across SpokePool | Any other spender, token or function |
+| `CctpV2BridgePermission` | Bounded messenger approval and Standard zero-fee `depositForBurn` of USDC, up to 1,000 USDC, to Base or Ethereum, mint recipient pinned to the Safe's own address; `receiveMessage` to complete a mint | Any other token, destination or recipient |
 | `AcrossBridgePermission` | `depositV3` on the Across SpokePool: USDC on Base to USDG on Robinhood Chain and back, depositor and recipient pinned to the Safe, up to 1,000 per transaction, output at least 99.7% of input, fresh quote, deadline within 6 hours, empty message | Any other token, chain, recipient, relayer exclusivity, or any cross-chain message |
 
 There is no registered path by which the manager key can move value to any address other than the
@@ -318,7 +318,7 @@ The agent has no daemon of its own. Point any scheduler at the settle script:
 sailor service install --interval 86400    # Sailor-managed launchd / systemd service
 ```
 
-or a plain launchd, cron or GitHub Actions entry that runs `scripts/run-until-settled.sh` once a
+or a plain launchd, cron or GitHub Actions entry that runs `npm run settle` once a
 day. On macOS, keep the project outside `~/Desktop` and `~/Documents`, or launchd cannot read it.
 
 ### Dashboards
